@@ -1,0 +1,93 @@
+# Qwen3.5 27B (Qwopus) + TurboQuant+ KV Cache
+# TheTom's fork with signalnine V12 fused FA kernels
+# All config lives in .env — edit that, then: docker compose up -d --force-recreate
+services:
+  llama-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_ARCH: ${CUDA_ARCH:-86;120}
+    container_name: qwopus-turboquant
+    restart: unless-stopped
+    ipc: host
+    shm_size: "16gb"
+    ports:
+      - "${SERVER_PORT}:${SERVER_PORT}"
+    networks:
+      - llm-tq-net
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - ${HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
+      - ${HF_CACHE:-~/.cache/huggingface}/llama-cpp:/root/.cache/llama.cpp
+    environment:
+      - HF_TOKEN
+      - MODEL_REPO
+      - MODEL_QUANT
+      - CONTEXT_SIZE
+      - CACHE_TYPE_K
+      - CACHE_TYPE_V
+      - KV_LOCATION
+      - N_GPU_LAYERS
+      - FLASH_ATTN
+      - SERVER_PORT
+      - N_PARALLEL
+      - MODEL_ALIAS
+      - BATCH_SIZE
+      - UBATCH_SIZE
+      - TURBO_LAYER_ADAPTIVE
+      - REASONING
+      - REASONING_BUDGET
+      - EXTRA_ARGS
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:${SERVER_PORT}/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 30
+      start_period: 900s
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: litellm-tq
+    restart: unless-stopped
+    ports:
+      - "4001:4001"
+    networks:
+      - llm-tq-net
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4001"]
+    depends_on:
+      llama-server:
+        condition: service_healthy
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui-tq
+    pull_policy: always
+    ports:
+      - "3001:8080"
+    networks:
+      - llm-tq-net
+    environment:
+      - OPENAI_API_BASE_URL=http://litellm-tq:4001/v1
+      - OPENAI_API_KEY=sk-placeholder
+      - WEBUI_AUTH=False
+      - ENABLE_OLLAMA_API=False
+    volumes:
+      - openwebui-tq-data:/app/backend/data
+    depends_on:
+      - litellm
+
+networks:
+  llm-tq-net:
+    driver: bridge
+
+volumes:
+  openwebui-tq-data:
